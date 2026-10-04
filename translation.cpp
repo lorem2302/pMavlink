@@ -9,6 +9,7 @@
 #include "Mavlink.h"
 #include "translation.h"
 #include "MOOS/libMOOSGeodesy/MOOSGeodesy.h"
+#include "MBUtils.h"
 
 using namespace std;
 using json = nlohmann::json;
@@ -44,6 +45,11 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
 
         // armed_state = hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED;
         // fprintf(stdout, "    Armed? %s.\n", armed_state ? "Yes" : "No");
+
+        // Stato REALE dell'autopilota (non la nostra intenzione) - utile
+        // per verificare se un cambio modalità richiesto è stato accettato.
+        Notify("ARDUSUB_CUSTOM_MODE", (double)hb.custom_mode);
+        Notify("ARDUSUB_ARMED", (bool)(hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED));
         break;
 
     case MAVLINK_MSG_ID_SYS_STATUS:
@@ -131,10 +137,17 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
             Notify("ALT_AMSL", alt_amsl);
 
             int32_t alt_rel = mavlink_msg_global_position_int_get_relative_alt(msg);
-            Notify("ALT_REL", ((double)alt_rel) / 1.0e3);
+            double alt_rel_m = ((double)alt_rel) / 1.0e3;
+            Notify("ALT_REL", alt_rel_m);
+            Notify("NAV_DEPTH", -alt_rel_m); // sott'acqua alt_rel è negativa -> depth positiva
 
-            int16_t hdg = mavlink_msg_global_position_int_get_hdg(msg);
+            uint16_t hdg = mavlink_msg_global_position_int_get_hdg(msg);
             Notify("NAV_HEADING", ((double)hdg) / 1.0e2);
+
+            int16_t vx = mavlink_msg_global_position_int_get_vx(msg);
+            int16_t vy = mavlink_msg_global_position_int_get_vy(msg);
+            double nav_speed = hypot((double)vx, (double)vy) / 1.0e2; // cm/s -> m/s
+            Notify("NAV_SPEED", nav_speed);
 
             double nav_x, nav_y;
 
@@ -305,6 +318,24 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
             }
 		}
 		break;
+    case MAVLINK_MSG_ID_PARAM_VALUE: //quando arriva un PARAM_VALUE riempio la tabella, servirà per inviare i comandi ad arduPilot
+        {   
+            char param_id_buf[16];           // 16 byte dati (1 per il terminatore)
+            memset(param_id_buf, 0, sizeof(param_id_buf));   // azzera tutto per sicurezza
+
+            uint16_t len = mavlink_msg_param_value_get_param_id(msg, param_id_buf);
+            // param_id_buf[16] resta '\0' grazie al memset iniziale,
+            // quindi anche se il nome occupa tutti e 16 i byte, sei coperto
+
+            std::string param_id(param_id_buf);
+
+            float param_value = mavlink_msg_param_value_get_param_value(msg);
+
+            m_buttonFunctionTable.insert({param_id,functionNameFromParamValue(param_value)});
+            std::cout << "New value for " << param_id << std::endl;
+        }
+        break;
+
     default:
         {
             uint8_t id = msg->msgid;
@@ -351,6 +382,40 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
                                                                         time_boot_ms, m_target_system, m_target_component,
                                                                         m_coordinate_frame, type_mask, x, y, z,
                                                                         vx, vy, vz, afx, afy, afz, yaw, yaw_rate);
+
+        unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
+
+        // Send binary Mavlink message to MOOSDB for transmission by iPX4
+        Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
+    }
+
+    if (key == "DESIRED_HEADING") {
+        m_desired_heading = msg.GetDouble();
+        m_desired_heading_set = true;
+    }
+
+    if (key == "DESIRED_SPEED") {
+        m_desired_speed = msg.GetDouble();
+        m_desired_speed_set = true;
+    }
+
+    if (key == "DEPLOY") {
+        m_deploy = (tolower(msg.GetString()) == "true");
+    }
+
+    if (key == "AUTONOMY_ACTIVE") {
+        m_autonomy_active = (tolower(msg.GetString()) == "true");
+    }
+
+    if (key == "arm" || key == "disarm") {
+
+        bool arm = (key == "arm");
+
+        mavlink_message_t mav_msg;
+
+        uint16_t length = mavlink_msg_command_long_pack(m_system_id, m_component_id, &mav_msg,
+                               m_target_system, m_target_component, MAV_CMD_COMPONENT_ARM_DISARM, 0,
+                               arm ? 1.0f : 0.0f, 0, 0, 0, 0, 0, 0);
 
         unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
 
@@ -434,6 +499,91 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
         Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
 
     }
+    
+    if (key == "MANUAL_CONTROL" || key == "BUTTONS") {
+
+        string sval = msg.GetString();
+        json data = json::parse(sval);
+
+        bool send_now = true;
+
+        if (key == "MANUAL_CONTROL") {
+            m_mc_x = static_cast<int16_t>(data.value("ROLL", 0.0) * 1000);
+            m_mc_y = static_cast<int16_t>(data.value("PITCH", 0.0) * 1000);
+            // ArduSub (Sub-specifico, non lo standard generico MAVLink) tratta z come
+            // 0..1000 con 500=neutro (vedi ArduSub/joystick.cpp: "zTot = zTrim + 500; //
+            // 500 is neutral for throttle"). THROTTLE da uJoystick (THROTTLE_MODE_CENTER_ZERO
+            // = false) è 0..1 con 0.5=centro, quindi la mappatura diretta *1000 è corretta.
+            m_mc_z = static_cast<int16_t>(data.value("THROTTLE", 0.5) * 1000);
+            m_mc_r = static_cast<int16_t>(data.value("YAW", 0.0) * 1000);
+
+            // Durante l'autonomia (GUIDED) non inoltrare gli assi: lo yaw
+            // del joystick avrebbe la precedenza su quello comandato
+            // dall'helm (vedi ArduSub ModeGuided::guided_vel_control_run(),
+            // che usa il pilot yaw se non è zero). I bottoni (arm/disarm
+            // via joystick) restano invece sempre inoltrati, vedi sotto.
+            if (m_guided_engaged)
+                send_now = false;
+        } else {
+            m_mc_buttons = data["BUTTONS"];
+            m_mc_buttons2 = data["BUTTONS2"];
+        }
+
+        if (send_now) {
+            // Durante l'autonomia, se il pacchetto parte solo per un
+            // cambio di BUTTONS, manda assi neutri invece dei valori
+            // (potenzialmente stantii) del joystick. ATTENZIONE:
+            // ArduSub NON implementa la convenzione MAVLink "INT16_MAX
+            // = asse non valido" (transform_manual_control_to_rc_override
+            // non la controlla affatto) - usare INT16_MAX qui manda una
+            // deflessione MASSIMA (r*scale+center va in saturazione a
+            // 1900), non un "ignora". Il vero neutro per ArduSub è
+            // x=y=r=0, z=500 (convenzione specifica, vedi sopra).
+            int16_t x = m_guided_engaged ? 0 : m_mc_x;
+            int16_t y = m_guided_engaged ? 0 : m_mc_y;
+            int16_t z = m_guided_engaged ? 500 : m_mc_z;
+            int16_t r = m_guided_engaged ? 0 : m_mc_r;
+            uint16_t buttons = m_mc_buttons;
+            uint16_t buttons2 = m_mc_buttons2;
+
+            uint8_t enabled_extensions = 0;
+
+            int16_t s = 0;
+            int16_t t = 0;
+            int16_t aux1 = 0;
+            int16_t aux2 = 0;
+            int16_t aux3 = 0;
+            int16_t aux4 = 0;
+            int16_t aux5 = 0;
+            int16_t aux6 = 0;
+
+            mavlink_message_t mav_msg;
+
+            uint16_t length = mavlink_msg_manual_control_pack(m_system_id, m_component_id, &mav_msg,
+                                   m_target_system, x, y, z, r, buttons, buttons2, enabled_extensions, s, t, aux1, aux2, aux3, aux4, aux5, aux6);
+
+            unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
+
+            // Send binary Mavlink message to MOOSDB for transmission by iPX4
+            Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
+        }
+    }
+
+    if (key == "PARAM_REQUEST_LIST") {
+        mavlink_message_t mav_msg;
+
+        int btn_index = static_cast<int>(msg.GetDouble());
+        char param_name[16] = {0};
+        snprintf(param_name, sizeof(param_name), "BTN%d_FUNCTION", btn_index);
+
+        uint16_t length = mavlink_msg_param_request_read_pack(m_system_id, m_component_id, &mav_msg,
+                               m_target_system, m_target_component, param_name, -1);
+
+        unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
+
+        // Send binary Mavlink message to MOOSDB for transmission by iPX4
+        Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
+    }
 }
 
 // This returns the MOOS unix timestamp equivalent as if made at the time of the measurement
@@ -451,4 +601,15 @@ double Mavlink::getCorrectedUnixTimestamp(uint32_t boot_time_ms) {
 
     // THis should be the moos time of data creation
     return ((double)boot_time_ms + m_boot_pxunix_offset_ms)/1000.0 + m_moosunix_pxunix_offset_average_s - one_way_ping_ms/1000.0;
+}
+
+// Funzione di lookup: da param_value (float, ricevuto via MAVLink) al nome funzione
+std::string Mavlink::functionNameFromParamValue(float param_value) {
+    int function_id = static_cast<int>(std::round(param_value));
+
+    auto it = m_buttonFunctionNames.find(function_id);
+    if (it != m_buttonFunctionNames.end()) {
+        return it->second;
+    }
+    return "UNKNOWN(" + std::to_string(function_id) + ")";
 }

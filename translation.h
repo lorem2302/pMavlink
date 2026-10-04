@@ -22,9 +22,13 @@
 #define MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_YAW_RATE     0b0000010111111111
 #define MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_CUSTOM       0b0000100111000000
 #define MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_SETPOINT     0b0000000111111000
+// Velocità + yaw esplicito (a differenza di _VELOCITY sopra, qui lo yaw NON è ignorato)
+// usata per il controllo autonomo heading/speed via GUIDED mode.
+#define MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW 0b0000100111000111
 
 void TranslateToMoos(mavlink_message_t *msg);
 void TranslateToMavlink(CMOOSMsg & moos_msg);
 double getCorrectedUnixTimestamp(uint32_t boot_time_ms);
+std::string functionNameFromParamValue(float param_value);
 
 #endif

@@ -37,6 +37,7 @@ target_include_directories(pMavlink PUBLIC
     ${MOOS_DIR}/../../../include/ivp
     $ENV{MAVLINK_HOME}/include/common
     ${MOOS_INCLUDE_DIRS}
+    ${CMAKE_SOURCE_DIR}/py/mavlink/include/common
     ${MOOSGeodesy_INCLUDE_DIRS}
 )
 

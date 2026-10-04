@@ -11,12 +11,15 @@
 #include "Mavlink.h"
 #include "translation.h"
 #include "math.h"
+#include <string>
+#include <cctype>
 
 #define BUFFER_LENGTH 279
 
 using namespace std;
 void printByteStream(unsigned char * buffer, size_t size, size_t concise_length=0);
 void printMavlinkStatus(mavlink_status_t mav_status);
+int extractButtonNumber(const std::string& s);
 
 Mavlink::Mavlink()
 {
@@ -26,6 +29,7 @@ Mavlink::Mavlink()
   m_target_component = 1;
   m_coordinate_frame = 7;
   send_rc = 0;
+  
   //rc_msg = NULL;
 
   // Allocate mavlink message buffer
@@ -70,7 +74,7 @@ bool Mavlink::OnNewMail(MOOSMSG_LIST &NewMail)
 			int packet_drops{0}; // when a new packet drop is detected, increment idx
 			for (int i = 0; i < len; ++i) {
 				//std::cout << "Message # " << std::setw(5) << mav_status.packet_rx_success_count << endl;
-                if (mavlink_parse_char(MAVLINK_COMM_0, m_buf[i], &mav_msg, &mav_status)) {
+                		if (mavlink_parse_char(MAVLINK_COMM_0, m_buf[i], &mav_msg, &mav_status)) {
 					if (m_verbose_output) {
 						std::cout << "Message # " << std::setw(5) << mav_status.packet_rx_success_count << ": (index=";
 						if (next_msg_idx > i) {
@@ -95,17 +99,16 @@ bool Mavlink::OnNewMail(MOOSMSG_LIST &NewMail)
 						std::cout << "mavlink status after packet drop detection:" << std::endl;
 						printMavlinkStatus(mav_status);
 					}
-			    }
+			  }
 			}
 		} else {
-            std::cerr << "GOT NET MAIL\n";
-            std::cerr << key;
-			TranslateToMavlink(msg);
-            if (key == "RC_CHAN")
-            {
-                send_rc = 1;
-                rc_msg = msg;
-            }
+      std::cerr << "GOT NET MAIL\n";
+      std::cerr << key;
+			TranslateToMavlink(msg); //se non è MAVLINK_RECEIVE è da trasmettere
+      if (key == "RC_CHAN") {
+          send_rc = 1;
+          rc_msg = msg;
+      }
 		}
 	}
 	return(true);
@@ -131,6 +134,35 @@ bool Mavlink::Iterate()
     // send in loop
     //if (send_rc)
     //    TranslateToMavlink(rc_msg);
+
+    // DIAGNOSTICA TEMPORANEA: verifica se Iterate() gira puntuale su AppTick
+    Notify("PMAVLINK_ITERATE_TIME", MOOSTime());
+
+    // Autonomia (Opzione B): GUIDED mode + setpoint di velocità, ri-inviato
+    // ad ogni Iterate() per restare sotto il timeout di 3s di ArduSub.
+    bool autonomy_ready = m_deploy && m_autonomy_active &&
+                           m_desired_heading_set && m_desired_speed_set;
+
+    if (autonomy_ready) {
+        if (!m_guided_engaged) {
+            SendModeSwitch(4);   // GUIDED
+            m_guided_engaged = true;
+        }
+        SendGuidedVelocitySetpoint();
+
+        // ArduSub disarma se non riceve un MANUAL_CONTROL (o RC override)
+        // entro FS_PILOT_TIMEOUT (default 3s), qualunque sia la modalità
+        // di volo - non solo in MANUAL. Dato che qui sospendiamo
+        // deliberatamente l'inoltro degli assi del joystick (sotto, in
+        // translation.cpp), mandiamo un "battito" con assi non validi
+        // solo per tenere vivo quel timer, senza influenzare il controllo.
+        SendPilotInputKeepalive();
+    }
+    else if (m_guided_engaged) {
+        SendModeSwitch(19);   // MANUAL - passaggio di consegna esplicito
+        m_guided_engaged = false;
+    }
+
     return(true);
 }
 
@@ -140,8 +172,15 @@ bool Mavlink::Iterate()
 
 bool Mavlink::OnStartUp()
 {
-    SetAppFreq(0); // Fast as we can
-    SetIterateMode(REGULAR_ITERATE_AND_COMMS_DRIVEN_MAIL);
+    SetAppFreq(20);
+    // REGULAR_ITERATE_AND_COMMS_DRIVEN_MAIL va in starvation quando la mail
+    // arriva più veloce dell'AppTick (qui: MANUAL_CONTROL a 20Hz da uJoystick):
+    // MOOSApp::SleepAsRequired() aggiorna m_dfLastRunTime ad ogni passaggio
+    // del loop anche se Iterate() non viene chiamato, quindi con mail
+    // continua Iterate() non viene MAI più eseguito (verificato con strace:
+    // gap di 1-20s, in alcuni casi blocco permanente). REGULAR_ITERATE_AND_MAIL
+    // forza sempre lo sleep prima di ogni ciclo, garantendo Iterate() puntuale.
+    SetIterateMode(REGULAR_ITERATE_AND_MAIL);
 
 
   list<string> sParams;
@@ -200,6 +239,11 @@ bool Mavlink::OnStartUp()
     }
   }
 
+  m_buttonFunctionTable = {
+    {"arm", "BTN6_FUNCTION"},
+    {"disarm", "BTN4_FUNCTION"}
+  };
+
   RegisterVariables();
   return(true);
 }
@@ -207,13 +251,110 @@ bool Mavlink::OnStartUp()
 //---------------------------------------------------------
 // Procedure: RegisterVariables
 
-void Mavlink::RegisterVariables()
-{
+void Mavlink::RegisterVariables() {
   Register("DESIRED_SPEED",0.0);
   Register("DESIRED_HEADING",0.0);
   Register("DESIRED_SETPOINT",0.0);
   Register("MAVLINK_RECEIVE",0.0);
   Register("RC_CHAN",0.0);
+  Register("MANUAL_CONTROL",0.0);
+  Register("arm",0.0);
+  Register("disarm",0.0);
+  Register("DEPLOY",0.0);
+  Register("AUTONOMY_ACTIVE",0.0);
+
+  /*
+  Register("arm",0.0);
+  Register("disarm",0.0);
+  Register("roll_pitch_toggle",0.0);
+  Register("mount_tilt_down",0.0);
+  Register("mount_tilt_up",0.0);
+  Register("mount_tilt_center",0.0);
+  Register("ToggleInputHold",0.0);
+  Register("shift",0.0);
+  Register("mode_depth_hold",0.0);
+  Register("mode_manual",0.0);
+  Register("mode_stabilize",0.0);
+  Register("gain_inc",0.0);
+  Register("lights1_dimmer",0.0);
+  Register("lights1_brighter",0.0);
+  Register("gain_dec",0.0);
+  Register("trim_pitch_inc",0.0);
+  Register("trim_pitch_dec",0.0);
+  Register("trim_roll_inc",0.0);
+  Register("trim_roll_dec",0.0);
+  Register("mount_center",0.0);
+  */
+
+  Register("BUTTONS", 0.0);
+
+  Register("PARAM_REQUEST_LIST",0.0);
+}
+
+//---------------------------------------------------------
+// Procedure: SendGuidedVelocitySetpoint()
+//   Purpose: Traduce DESIRED_HEADING/DESIRED_SPEED in un setpoint di
+//            velocità+yaw MAVLink (SET_POSITION_TARGET_LOCAL_NED),
+//            valido solo in GUIDED mode su ArduSub.
+
+void Mavlink::SendGuidedVelocitySetpoint()
+{
+  double heading_rad = m_desired_heading * M_PI / 180.0;
+  float vx = (float)(m_desired_speed * cos(heading_rad));
+  float vy = (float)(m_desired_speed * sin(heading_rad));
+
+  mavlink_message_t mav_msg;
+  uint32_t time_boot_ms = (uint32_t)(MOOSTime() * 1000.0);
+
+  mavlink_msg_set_position_target_local_ned_pack(
+      m_system_id, m_component_id, &mav_msg,
+      time_boot_ms, m_target_system, m_target_component,
+      MAV_FRAME_LOCAL_NED, MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW,
+      0, 0, 0, vx, vy, 0.0f, 0, 0, 0, (float)heading_rad, 0.0f);
+
+  unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
+  Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
+}
+
+//---------------------------------------------------------
+// Procedure: SendModeSwitch()
+//   Purpose: Invia un comando SET_MODE per cambiare la custom_mode
+//            di ArduSub (es. 4=GUIDED, 19=MANUAL).
+
+void Mavlink::SendModeSwitch(uint32_t custom_mode)
+{
+  mavlink_message_t mav_msg;
+  mavlink_msg_set_mode_pack(m_system_id, m_component_id, &mav_msg,
+                             m_target_system, MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, custom_mode);
+  unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
+  Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
+}
+
+//---------------------------------------------------------
+// Procedure: SendPilotInputKeepalive()
+//   Purpose: Manda un MANUAL_CONTROL con assi neutri - serve solo a far
+//            vedere ad ArduSub un "battito" di pilot input (aggiorna
+//            last_pilot_input_ms lato firmware) senza influenzare il
+//            controllo, per non far scattare il failsafe FS_PILOT_INPUT
+//            (disarma dopo FS_PILOT_TIMEOUT senza input, di default 3s,
+//            indipendentemente dalla modalità di volo) mentre siamo in
+//            GUIDED e sospendiamo apposta l'inoltro degli assi reali.
+//            ATTENZIONE: ArduSub NON implementa la convenzione MAVLink
+//            "INT16_MAX = asse non valido" (transform_manual_control_to
+//            _rc_override non la controlla) - mandarla manda una
+//            deflessione MASSIMA (satura a 1900), non un "ignora". Il
+//            vero neutro per ArduSub è x=y=r=0, z=500 (convenzione
+//            specifica del Sub per il throttle, vedi translation.cpp).
+
+void Mavlink::SendPilotInputKeepalive()
+{
+  mavlink_message_t mav_msg;
+  uint16_t length = mavlink_msg_manual_control_pack(m_system_id, m_component_id, &mav_msg,
+                         m_target_system,
+                         0, 0, 500, 0, // x,y,z,r neutri (z=500 per ArduSub)
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); // buttons,buttons2,ext,s,t,aux1-6
+  unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
+  Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
 }
 
 void printByteStream(unsigned char * buffer, size_t size, size_t concise_length) {
@@ -264,3 +405,138 @@ void printMavlinkStatus(mavlink_status_t mav_status) {
 	std::cout << "\tsigning = "                 << "struct __mavlink_signing *"					<< std::endl;
 	std::cout << "\tsigning_streams = "         << "struct __mavlink_signing_streams *"			<< std::endl;
 }
+
+//estrazione del numero del tasto dal nome "BTNxx_FUNCTION"
+int extractButtonNumber(const std::string& s) {
+    size_t start = 3;  // dopo "BTN" (3 caratteri)
+    size_t end = start;
+
+    while (end < s.size() && std::isdigit(static_cast<unsigned char>(s[end]))) {
+        ++end;
+    }
+
+    return std::stoi(s.substr(start, end - start));
+}
+
+// tabelle di lookup
+
+//const std::unordered_set<std::string> Mavlink::kSpecialKeys = {"arm", "disarm", "roll_pitch_toggle", "mount_tilt_down", "mount_tilt_up", "mount_tilt_center", "ToggleInputHold", "shift", "mode_depth_hold", "mode_manual", "mode_stabilize", "gain_inc", "lights1_dimmer", "lights1_brighter", "gain_dec", "trim_pitch_inc", "trim_pitch_dec", "trim_roll_inc", "trim_roll_dec", "mount_center"};
+
+const std::unordered_map<int, std::string> Mavlink::m_buttonFunctionNames = {
+    {0,   "Disabled"},
+    {1,   "shift"},
+    {2,   "arm_toggle"},
+    {3,   "arm"},
+    {4,   "disarm"},
+    {5,   "mode_manual"},
+    {6,   "mode_stabilize"},
+    {7,   "mode_depth_hold"},
+    {8,   "mode_poshold"},
+    {9,   "mode_auto"},
+    {10,  "mode_circle"},
+    {11,  "mode_guided"},
+    {12,  "mode_acro"},
+    {13,  "mode_surftrak"},
+    {21,  "mount_center"},
+    {22,  "mount_tilt_up"},
+    {23,  "mount_tilt_down"},
+    {24,  "camera_trigger"},
+    {25,  "camera_source_toggle"},
+    {26,  "mount_pan_right"},
+    {27,  "mount_pan_left"},
+    {31,  "lights1_cycle"},
+    {32,  "lights1_brighter"},
+    {33,  "lights1_dimmer"},
+    {34,  "lights2_cycle"},
+    {35,  "lights2_brighter"},
+    {36,  "lights2_dimmer"},
+    {41,  "gain_toggle"},
+    {42,  "gain_inc"},
+    {43,  "gain_dec"},
+    {44,  "trim_roll_inc"},
+    {45,  "trim_roll_dec"},
+    {46,  "trim_pitch_inc"},
+    {47,  "trim_pitch_dec"},
+    {48,  "input_hold_set"},
+    {49,  "roll_pitch_toggle"},
+    {51,  "relay_1_on"},
+    {52,  "relay_1_off"},
+    {53,  "relay_1_toggle"},
+    {54,  "relay_2_on"},
+    {55,  "relay_2_off"},
+    {56,  "relay_2_toggle"},
+    {57,  "relay_3_on"},
+    {58,  "relay_3_off"},
+    {59,  "relay_3_toggle"},
+    {61,  "actuator_1_inc"},
+    {62,  "actuator_1_dec"},
+    {63,  "actuator_1_min"},
+    {64,  "actuator_1_max"},
+    {65,  "actuator_1_center"},
+    {66,  "actuator_2_inc"},
+    {67,  "actuator_2_dec"},
+    {68,  "actuator_2_min"},
+    {69,  "actuator_2_max"},
+    {70,  "actuator_2_center"},
+    {71,  "actuator_3_inc"},
+    {72,  "actuator_3_dec"},
+    {73,  "actuator_3_min"},
+    {74,  "actuator_3_max"},
+    {75,  "actuator_3_center"},
+    {76,  "actuator_1_min_momentary"},
+    {77,  "actuator_1_max_momentary"},
+    {78,  "actuator_1_min_toggle"},
+    {79,  "actuator_1_max_toggle"},
+    {80,  "actuator_2_min_momentary"},
+    {81,  "actuator_2_max_momentary"},
+    {82,  "actuator_2_min_toggle"},
+    {83,  "actuator_2_max_toggle"},
+    {84,  "actuator_3_min_momentary"},
+    {85,  "actuator_3_max_momentary"},
+    {86,  "actuator_3_min_toggle"},
+    {87,  "actuator_3_max_toggle"},
+    {91,  "custom_1"},
+    {92,  "custom_2"},
+    {93,  "custom_3"},
+    {94,  "custom_4"},
+    {95,  "custom_5"},
+    {96,  "custom_6"},
+    {101, "relay_4_on"},
+    {102, "relay_4_off"},
+    {103, "relay_4_toggle"},
+    {104, "relay_1_momentary"},
+    {105, "relay_2_momentary"},
+    {106, "relay_3_momentary"},
+    {107, "relay_4_momentary"},
+    {108, "script_1"},
+    {109, "script_2"},
+    {110, "script_3"},
+    {111, "script_4"},
+    {112, "actuator_4_min"},
+    {113, "actuator_4_max"},
+    {114, "actuator_4_center"},
+    {115, "actuator_4_inc"},
+    {116, "actuator_4_dec"},
+    {117, "actuator_4_min_momentary"},
+    {118, "actuator_4_max_momentary"},
+    {119, "actuator_4_min_toggle"},
+    {120, "actuator_4_max_toggle"},
+    {121, "actuator_5_min"},
+    {122, "actuator_5_max"},
+    {123, "actuator_5_center"},
+    {124, "actuator_5_inc"},
+    {125, "actuator_5_dec"},
+    {126, "actuator_5_min_momentary"},
+    {127, "actuator_5_max_momentary"},
+    {128, "actuator_5_min_toggle"},
+    {129, "actuator_5_max_toggle"},
+    {130, "actuator_6_min"},
+    {131, "actuator_6_max"},
+    {132, "actuator_6_center"},
+    {133, "actuator_6_inc"},
+    {134, "actuator_6_dec"},
+    {135, "actuator_6_min_momentary"},
+    {136, "actuator_6_max_momentary"},
+    {137, "actuator_6_min_toggle"},
+    {138, "actuator_6_max_toggle"}
+};

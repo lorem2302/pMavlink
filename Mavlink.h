@@ -11,6 +11,8 @@
 #include "MOOS/libMOOS/MOOSLib.h"
 #include "MOOS/libMOOSGeodesy/MOOSGeodesy.h"
 #include "mavlink.h" // mavlink library
+#include <unordered_set>
+#include <unordered_map>
 
 class Mavlink : public CMOOSApp
 {
@@ -34,6 +36,13 @@ protected:
     void TranslateToMoos(mavlink_message_t* msg);
     void TranslateToMavlink(CMOOSMsg &moos_msg);
     double getCorrectedUnixTimestamp(uint32_t boot_time_ms);
+    std::string functionNameFromParamValue(float param_value);
+
+    // Autonomia (Opzione B: controllo in GUIDED mode via setpoint di velocità)
+    void SendGuidedVelocitySetpoint();
+    void SendModeSwitch(uint32_t custom_mode);
+    void SendPilotInputKeepalive();
+
 
 private: // State variables
     unsigned char* m_buf;
@@ -45,6 +54,42 @@ private: // State variables
     uint8_t        m_coordinate_frame;
     CMOOSMsg       rc_msg;
     bool           send_rc= 0;
+
+    // Last known MANUAL_CONTROL state, so axis-only and button-only MOOS
+    // messages don't zero out each other's fields in the MAVLink message.
+    // z=500 è il neutro per ArduSub (non 0 come la spec generica MAVLink -
+    // vedi il commento in translation.cpp dove viene impostato).
+    int16_t  m_mc_x{0};
+    int16_t  m_mc_y{0};
+    int16_t  m_mc_z{500};
+    int16_t  m_mc_r{0};
+    uint16_t m_mc_buttons{0};
+    uint16_t m_mc_buttons2{0};
+
+    std::unordered_map<std::string, std::string> m_buttonFunctionTable;
+
+    // Autonomia (Opzione B: controllo in GUIDED mode via setpoint di velocità)
+    double m_desired_heading{0.0};   // gradi, 0-360, bussola
+    double m_desired_speed{0.0};     // m/s
+    bool   m_desired_heading_set{false};
+    bool   m_desired_speed_set{false};
+    bool   m_deploy{false};
+    bool   m_autonomy_active{false};   // stato del bottone AUTONOMY_ACTIVE
+    // true se ABBIAMO INVIATO il passaggio a GUIDED - non è una conferma
+    // che l'autopilota lo abbia accettato (SET_MODE non ha ACK, e non
+    // leggiamo custom_mode da HEARTBEAT per verificarlo). Usato sia per
+    // evitare di rimandare SET_MODE ogni ciclo, sia per decidere se
+    // inoltrare gli assi di MANUAL_CONTROL al veicolo (translation.cpp).
+    // TODO: confermare lo stato reale leggendo HEARTBEAT.custom_mode,
+    // invece di fidarsi solo dell'intenzione di averlo inviato.
+    bool   m_guided_engaged{false};
+
+    //param_value -> function
+    static const std::unordered_map<int, std::string> m_buttonFunctionNames;
+
+    //tasti da controllare se cambiano stato
+    //static const std::unordered_set<std::string> kSpecialKeys;
+    
     // System time
     double m_boot_pxunix_offset_ms; // very stable, resets on connect to GPS so should not average/filter
     double m_moosunix_pxunix_offset_s;
