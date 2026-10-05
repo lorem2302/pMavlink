@@ -75,6 +75,20 @@ private: // State variables
     bool   m_desired_speed_set{false};
     bool   m_deploy{false};
     bool   m_autonomy_active{false};   // stato del bottone AUTONOMY_ACTIVE
+
+    // Da quale variabile MOOS leggere il comando da inviare in GUIDED.
+    // Blending interno: DESIRED_* dell'helm. Blending esterno: SA_DESIRED_*
+    // di pSharedAutonomy. Configurabili (HEADING_VAR / SPEED_VAR).
+    std::string m_heading_var{"DESIRED_HEADING"};
+    std::string m_speed_var{"DESIRED_SPEED"};
+
+    // Freschezza del comando: se il setpoint non viene aggiornato da più di
+    // m_cmd_timeout secondi (chi lo produce si è fermato), pMavlink non
+    // continua a rimandare l'ultimo valore all'infinito ma passa in MANUAL.
+    // 0 = controllo disattivato.
+    double m_cmd_timeout{1.0};
+    double m_last_heading_time{0.0};
+    double m_last_speed_time{0.0};
     // true se ABBIAMO INVIATO il passaggio a GUIDED - non è una conferma
     // che l'autopilota lo abbia accettato (SET_MODE non ha ACK, e non
     // leggiamo custom_mode da HEARTBEAT per verificarlo). Usato sia per

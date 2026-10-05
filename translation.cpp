@@ -389,14 +389,18 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
         Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
     }
 
-    if (key == "DESIRED_HEADING") {
+    // Comando da inviare in GUIDED: variabili configurabili (HEADING_VAR,
+    // SPEED_VAR), di default DESIRED_* dell'helm.
+    if (key == m_heading_var) {
         m_desired_heading = msg.GetDouble();
         m_desired_heading_set = true;
+        m_last_heading_time = MOOSTime();
     }
 
-    if (key == "DESIRED_SPEED") {
+    if (key == m_speed_var) {
         m_desired_speed = msg.GetDouble();
         m_desired_speed_set = true;
+        m_last_speed_time = MOOSTime();
     }
 
     if (key == "DEPLOY") {

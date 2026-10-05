@@ -140,8 +140,27 @@ bool Mavlink::Iterate()
 
     // Autonomia (Opzione B): GUIDED mode + setpoint di velocità, ri-inviato
     // ad ogni Iterate() per restare sotto il timeout di 3s di ArduSub.
-    bool autonomy_ready = m_deploy && m_autonomy_active &&
+    bool autonomy_wanted = m_deploy && m_autonomy_active &&
                            m_desired_heading_set && m_desired_speed_set;
+
+    // Freschezza del comando: chi produce il setpoint (helm o pSharedAutonomy)
+    // lo ripubblica a ogni ciclo. Se smette, non rimandiamo all'infinito
+    // l'ultimo valore: se eravamo in GUIDED passiamo in MANUAL, con lo stesso
+    // meccanismo del bottone AUTONOMY OFF (si riparte solo con AUTONOMY ON).
+    double now = MOOSTime();
+    bool cmd_fresh = (m_cmd_timeout <= 0) ||
+        (((now - m_last_heading_time) < m_cmd_timeout) &&
+         ((now - m_last_speed_time)   < m_cmd_timeout));
+
+    if (autonomy_wanted && !cmd_fresh && m_guided_engaged) {
+        m_autonomy_active = false;
+        Notify("AUTONOMY_ACTIVE", "false");
+        Notify("PMAVLINK_FALLBACK", "comando scaduto: " + m_heading_var + "/" +
+               m_speed_var + " non aggiornati da piu' di " +
+               doubleToStringX(m_cmd_timeout, 1) + " s");
+    }
+
+    bool autonomy_ready = autonomy_wanted && m_autonomy_active && cmd_fresh;
 
     if (autonomy_ready) {
         if (!m_guided_engaged) {
@@ -204,6 +223,18 @@ bool Mavlink::OnStartUp()
       }
       else if(param == "TARGET_COMP") {
         m_target_component = dval;
+      }
+      else if(param == "HEADING_VAR") {
+        if(value != "")
+          m_heading_var = value;
+      }
+      else if(param == "SPEED_VAR") {
+        if(value != "")
+          m_speed_var = value;
+      }
+      else if(param == "CMD_TIMEOUT") {
+        if(dval >= 0)
+          m_cmd_timeout = dval;
       } else if(param == "VERBOSE_OUTPUT") {
         value = toupper(value);
         if (value == "ON" || value == "TRUE") {
@@ -252,8 +283,8 @@ bool Mavlink::OnStartUp()
 // Procedure: RegisterVariables
 
 void Mavlink::RegisterVariables() {
-  Register("DESIRED_SPEED",0.0);
-  Register("DESIRED_HEADING",0.0);
+  Register(m_speed_var,0.0);
+  Register(m_heading_var,0.0);
   Register("DESIRED_SETPOINT",0.0);
   Register("MAVLINK_RECEIVE",0.0);
   Register("RC_CHAN",0.0);
