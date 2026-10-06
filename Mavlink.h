@@ -89,6 +89,22 @@ private: // State variables
     double m_cmd_timeout{1.0};
     double m_last_heading_time{0.0};
     double m_last_speed_time{0.0};
+
+    // Profondita' (passo 8). In GUIDED ArduSub accetta solo velocita' su
+    // tutti e tre gli assi (non velocita' in orizzontale + posizione in z):
+    // la profondita' desiderata diventa vz = k·(desiderata − NAV_DEPTH),
+    // limitata a ±m_vz_max (NED: z positivo verso il basso, quindi piu'
+    // profondo → vz positivo). m_depth_var vuota = profondita' non
+    // comandata: vz = 0, ArduSub mantiene la quota attuale.
+    std::string m_depth_var{""};
+    double m_desired_depth{0.0};
+    bool   m_desired_depth_set{false};
+    double m_last_depth_time{0.0};
+    double m_nav_depth{0.0};         // NAV_DEPTH pubblicata da noi (GLOBAL_POSITION_INT)
+    double m_nav_depth_time{0.0};
+    double m_depth_gain{0.5};        // 1/s
+    double m_vz_max{0.5};            // m/s
+    double m_last_vz{0.0};           // ultimo vz inviato (log)
     // true se ABBIAMO INVIATO il passaggio a GUIDED - non è una conferma
     // che l'autopilota lo abbia accettato (SET_MODE non ha ACK, e non
     // leggiamo custom_mode da HEARTBEAT per verificarlo). Usato sia per

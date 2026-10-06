@@ -140,8 +140,10 @@ bool Mavlink::Iterate()
 
     // Autonomia (Opzione B): GUIDED mode + setpoint di velocità, ri-inviato
     // ad ogni Iterate() per restare sotto il timeout di 3s di ArduSub.
+    bool depth_cmd = (m_depth_var != "");
     bool autonomy_wanted = m_deploy && m_autonomy_active &&
-                           m_desired_heading_set && m_desired_speed_set;
+                           m_desired_heading_set && m_desired_speed_set &&
+                           (!depth_cmd || m_desired_depth_set);
 
     // Freschezza del comando: chi produce il setpoint (helm o pSharedAutonomy)
     // lo ripubblica a ogni ciclo. Se smette, non rimandiamo all'infinito
@@ -150,13 +152,17 @@ bool Mavlink::Iterate()
     double now = MOOSTime();
     bool cmd_fresh = (m_cmd_timeout <= 0) ||
         (((now - m_last_heading_time) < m_cmd_timeout) &&
-         ((now - m_last_speed_time)   < m_cmd_timeout));
+         ((now - m_last_speed_time)   < m_cmd_timeout) &&
+         (!depth_cmd || ((now - m_last_depth_time) < m_cmd_timeout)));
 
     if (autonomy_wanted && !cmd_fresh && m_guided_engaged) {
         m_autonomy_active = false;
         Notify("AUTONOMY_ACTIVE", "false");
-        Notify("PMAVLINK_FALLBACK", "comando scaduto: " + m_heading_var + "/" +
-               m_speed_var + " non aggiornati da piu' di " +
+        string vars = m_heading_var + "/" + m_speed_var;
+        if (depth_cmd)
+            vars += "/" + m_depth_var;
+        Notify("PMAVLINK_FALLBACK", "comando scaduto: " + vars +
+               " non aggiornati da piu' di " +
                doubleToStringX(m_cmd_timeout, 1) + " s");
     }
 
@@ -235,6 +241,17 @@ bool Mavlink::OnStartUp()
       else if(param == "CMD_TIMEOUT") {
         if(dval >= 0)
           m_cmd_timeout = dval;
+      }
+      else if(param == "DEPTH_VAR") {
+        m_depth_var = value;
+      }
+      else if(param == "DEPTH_GAIN") {
+        if(dval > 0)
+          m_depth_gain = dval;
+      }
+      else if(param == "VZ_MAX") {
+        if(dval > 0)
+          m_vz_max = dval;
       } else if(param == "VERBOSE_OUTPUT") {
         value = toupper(value);
         if (value == "ON" || value == "TRUE") {
@@ -285,6 +302,8 @@ bool Mavlink::OnStartUp()
 void Mavlink::RegisterVariables() {
   Register(m_speed_var,0.0);
   Register(m_heading_var,0.0);
+  if(m_depth_var != "")
+    Register(m_depth_var,0.0);
   Register("DESIRED_SETPOINT",0.0);
   Register("MAVLINK_RECEIVE",0.0);
   Register("RC_CHAN",0.0);
@@ -334,6 +353,19 @@ void Mavlink::SendGuidedVelocitySetpoint()
   float vx = (float)(m_desired_speed * cos(heading_rad));
   float vy = (float)(m_desired_speed * sin(heading_rad));
 
+  // Profondita': vz proporzionale all'errore, limitato. Senza NAV_DEPTH
+  // recente (2 s) vz = 0: ArduSub tiene la quota attuale.
+  float vz = 0.0f;
+  if((m_depth_var != "") && m_desired_depth_set &&
+     ((MOOSTime() - m_nav_depth_time) < 2.0)) {
+    double v = m_depth_gain * (m_desired_depth - m_nav_depth);
+    if(v >  m_vz_max) v =  m_vz_max;
+    if(v < -m_vz_max) v = -m_vz_max;
+    vz = (float)v;
+  }
+  m_last_vz = vz;
+  Notify("PMAVLINK_VZ", (double)vz);
+
   mavlink_message_t mav_msg;
   uint32_t time_boot_ms = (uint32_t)(MOOSTime() * 1000.0);
 
@@ -341,7 +373,7 @@ void Mavlink::SendGuidedVelocitySetpoint()
       m_system_id, m_component_id, &mav_msg,
       time_boot_ms, m_target_system, m_target_component,
       MAV_FRAME_LOCAL_NED, MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW,
-      0, 0, 0, vx, vy, 0.0f, 0, 0, 0, (float)heading_rad, 0.0f);
+      0, 0, 0, vx, vy, vz, 0, 0, 0, (float)heading_rad, 0.0f);
 
   unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
   Notify("MAVLINK_TRANSMIT", m_buf_tx, len);

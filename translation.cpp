@@ -140,6 +140,8 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
             double alt_rel_m = ((double)alt_rel) / 1.0e3;
             Notify("ALT_REL", alt_rel_m);
             Notify("NAV_DEPTH", -alt_rel_m); // sott'acqua alt_rel è negativa -> depth positiva
+            m_nav_depth = -alt_rel_m;
+            m_nav_depth_time = MOOSTime();
 
             uint16_t hdg = mavlink_msg_global_position_int_get_hdg(msg);
             Notify("NAV_HEADING", ((double)hdg) / 1.0e2);
@@ -401,6 +403,12 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
         m_desired_speed = msg.GetDouble();
         m_desired_speed_set = true;
         m_last_speed_time = MOOSTime();
+    }
+
+    if ((m_depth_var != "") && (key == m_depth_var)) {
+        m_desired_depth = msg.GetDouble();
+        m_desired_depth_set = true;
+        m_last_depth_time = MOOSTime();
     }
 
     if (key == "DEPLOY") {
