@@ -102,6 +102,11 @@ private: // State variables
     double m_last_depth_time{0.0};
     double m_nav_depth{0.0};         // NAV_DEPTH pubblicata da noi (GLOBAL_POSITION_INT)
     double m_nav_depth_time{0.0};
+    // Quota della superficie rispetto alla home di ArduSub (m, positiva in
+    // su): NAV_DEPTH = SURFACE_ALT − relative_alt. ROV reale: barometro
+    // tarato in superficie, 0. ArduSub sposta la home dove viene armato:
+    // armando in superficie basta 0 (prima di armare BlueSim da 5.55).
+    double m_surface_alt{0.0};
     double m_depth_gain{0.5};        // 1/s
     double m_vz_max{0.5};            // m/s
     double m_last_vz{0.0};           // ultimo vz inviato (log)

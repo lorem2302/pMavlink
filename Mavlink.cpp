@@ -245,6 +245,9 @@ bool Mavlink::OnStartUp()
       else if(param == "DEPTH_VAR") {
         m_depth_var = value;
       }
+      else if(param == "SURFACE_ALT") {
+        m_surface_alt = dval;
+      }
       else if(param == "DEPTH_GAIN") {
         if(dval > 0)
           m_depth_gain = dval;
