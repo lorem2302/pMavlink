@@ -107,6 +107,12 @@ private: // State variables
     // tarato in superficie, 0. ArduSub sposta la home dove viene armato:
     // armando in superficie basta 0 (prima di armare BlueSim da 5.55).
     double m_surface_alt{0.0};
+    // Riferimento della profondita': "relative" (default) = relative_alt,
+    // quota rispetto alla home di ArduSub; "amsl" = alt, quota assoluta.
+    // In BlueSim la home cambia a ogni avvio (in superficie relative_alt
+    // valeva -4.2, 0.85, 2.08 in tre prove), la quota assoluta del ROV a galla
+    // no (6.69 m): con "amsl" NAV_DEPTH = SURFACE_ALT - alt.
+    bool   m_depth_from_amsl{false};
     double m_depth_gain{0.5};        // 1/s
     double m_vz_max{0.5};            // m/s
     double m_last_vz{0.0};           // ultimo vz inviato (log)

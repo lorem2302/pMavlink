@@ -139,8 +139,8 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
             int32_t alt_rel = mavlink_msg_global_position_int_get_relative_alt(msg);
             double alt_rel_m = ((double)alt_rel) / 1.0e3;
             Notify("ALT_REL", alt_rel_m);
-            // sott'acqua alt_rel è sotto la superficie -> depth positiva
-            double nav_depth = m_surface_alt - alt_rel_m;
+            // sott'acqua la quota è sotto la superficie -> depth positiva
+            double nav_depth = m_surface_alt - (m_depth_from_amsl ? alt_amsl : alt_rel_m);
             Notify("NAV_DEPTH", nav_depth);
             m_nav_depth = nav_depth;
             m_nav_depth_time = MOOSTime();
