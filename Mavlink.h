@@ -116,6 +116,18 @@ private: // State variables
     double m_depth_gain{0.5};        // 1/s
     double m_vz_max{0.5};            // m/s
     double m_last_vz{0.0};           // ultimo vz inviato (log)
+
+    // Prua. Con m_yaw_gain = 0 si invia la prua da raggiungere: ArduSub, se
+    // l'errore supera 5° (MAX_YAW_ERROR, costante di compilazione), smette
+    // di inseguire l'angolo e ruota a 60°/s fissi, e quando la prua
+    // comandata cambia di continuo (giri) la prua ondula di ±6°. Con
+    // m_yaw_gain > 0 si invia solo la velocita' di virata, calcolata qui:
+    // r = m_yaw_gain·(desiderata − prua), limitata a ±m_yaw_rate_max.
+    double m_yaw_gain{0.0};          // 1/s
+    double m_yaw_rate_max{15.0};     // °/s
+    double m_nav_yaw{0.0};           // rad, da ATTITUDE
+    double m_nav_yaw_time{0.0};
+    double m_last_yaw_rate{0.0};     // ultima velocita' di virata inviata (log)
     // true se ABBIAMO INVIATO il passaggio a GUIDED - non è una conferma
     // che l'autopilota lo abbia accettato (SET_MODE non ha ACK, e non
     // leggiamo custom_mode da HEARTBEAT per verificarlo). Usato sia per

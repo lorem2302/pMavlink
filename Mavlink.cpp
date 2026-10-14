@@ -138,12 +138,12 @@ bool Mavlink::Iterate()
     // DIAGNOSTICA TEMPORANEA: verifica se Iterate() gira puntuale su AppTick
     Notify("PMAVLINK_ITERATE_TIME", MOOSTime());
 
-    // Autonomia (Opzione B): GUIDED mode + setpoint di velocità, ri-inviato
+    // Autonomia: GUIDED mode + setpoint di velocità, ri-inviato
     // ad ogni Iterate() per restare sotto il timeout di 3s di ArduSub.
     bool depth_cmd = (m_depth_var != "");
     bool autonomy_wanted = m_deploy && m_autonomy_active &&
                            m_desired_heading_set && m_desired_speed_set &&
-                           (!depth_cmd || m_desired_depth_set);
+                           (!depth_cmd || m_desired_depth_set); //se sono stati premuti deploy, autonomy active e sono presenti rif per spd/hdg/dpt
 
     // Freschezza del comando: chi produce il setpoint (helm o pSharedAutonomy)
     // lo ripubblica a ogni ciclo. Se smette, non rimandiamo all'infinito
@@ -153,9 +153,9 @@ bool Mavlink::Iterate()
     bool cmd_fresh = (m_cmd_timeout <= 0) ||
         (((now - m_last_heading_time) < m_cmd_timeout) &&
          ((now - m_last_speed_time)   < m_cmd_timeout) &&
-         (!depth_cmd || ((now - m_last_depth_time) < m_cmd_timeout)));
+         (!depth_cmd || ((now - m_last_depth_time) < m_cmd_timeout))); //il comando di dpt può anche non essere arrivato
 
-    if (autonomy_wanted && !cmd_fresh && m_guided_engaged) {
+    if (autonomy_wanted && !cmd_fresh && m_guided_engaged) { //autonomia attivata + modalità guided + setpoint non aggiornati
         m_autonomy_active = false;
         Notify("AUTONOMY_ACTIVE", "false");
         string vars = m_heading_var + "/" + m_speed_var;
@@ -166,14 +166,14 @@ bool Mavlink::Iterate()
                doubleToStringX(m_cmd_timeout, 1) + " s");
     }
 
-    bool autonomy_ready = autonomy_wanted && m_autonomy_active && cmd_fresh;
+    bool autonomy_ready = autonomy_wanted && m_autonomy_active && cmd_fresh; //autonomia attivata + 
 
     if (autonomy_ready) {
         if (!m_guided_engaged) {
             SendModeSwitch(4);   // GUIDED
             m_guided_engaged = true;
         }
-        SendGuidedVelocitySetpoint();
+        SendGuidedVelocitySetpoint(); //setpoint con spd/hdg/dpt e yaw_rate
 
         // ArduSub disarma se non riceve un MANUAL_CONTROL (o RC override)
         // entro FS_PILOT_TIMEOUT (default 3s), qualunque sia la modalità
@@ -183,7 +183,7 @@ bool Mavlink::Iterate()
         // solo per tenere vivo quel timer, senza influenzare il controllo.
         SendPilotInputKeepalive();
     }
-    else if (m_guided_engaged) {
+    else if (m_guided_engaged) { //condizioni per autonomia non verificate ma ArduSub è in modlità GUIDED
         SendModeSwitch(19);   // MANUAL - passaggio di consegna esplicito
         m_guided_engaged = false;
     }
@@ -258,6 +258,14 @@ bool Mavlink::OnStartUp()
       else if(param == "VZ_MAX") {
         if(dval > 0)
           m_vz_max = dval;
+      }
+      else if(param == "YAW_GAIN") {
+        if(dval >= 0)
+          m_yaw_gain = dval;
+      }
+      else if(param == "YAW_RATE_MAX") {
+        if(dval > 0)
+          m_yaw_rate_max = dval;
       } else if(param == "VERBOSE_OUTPUT") {
         value = toupper(value);
         if (value == "ON" || value == "TRUE") {
@@ -355,7 +363,7 @@ void Mavlink::RegisterVariables() {
 
 void Mavlink::SendGuidedVelocitySetpoint()
 {
-  double heading_rad = m_desired_heading * M_PI / 180.0;
+  double heading_rad = m_desired_heading * M_PI / 180.0; //desired heading in rad
   float vx = (float)(m_desired_speed * cos(heading_rad));
   float vy = (float)(m_desired_speed * sin(heading_rad));
 
@@ -372,14 +380,31 @@ void Mavlink::SendGuidedVelocitySetpoint()
   m_last_vz = vz;
   Notify("PMAVLINK_VZ", (double)vz);
 
+  // Prua: velocita' di virata calcolata qui (YAW_GAIN > 0, ATTITUDE recente)
+  // oppure prua da raggiungere, come prima.
+  uint16_t type_mask = MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW;
+  float yaw_rate = 0.0f;
+  if((m_yaw_gain > 0) && ((MOOSTime() - m_nav_yaw_time) < 1.0)) {
+    double err = fmod(m_desired_heading - m_nav_yaw * 180.0 / M_PI, 360.0);
+    if(err >  180) err -= 360; //angolo errore in [-180,+180]
+    if(err < -180) err += 360;
+    double r = m_yaw_gain * err;
+    if(r >  m_yaw_rate_max) r =  m_yaw_rate_max; //saturazione
+    if(r < -m_yaw_rate_max) r = -m_yaw_rate_max;
+    m_last_yaw_rate = r;
+    Notify("PMAVLINK_YAW_RATE", r);
+    yaw_rate = (float)(r * M_PI / 180.0);
+    type_mask = MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW_RATE;
+  }
+
   mavlink_message_t mav_msg;
   uint32_t time_boot_ms = (uint32_t)(MOOSTime() * 1000.0);
 
   mavlink_msg_set_position_target_local_ned_pack(
       m_system_id, m_component_id, &mav_msg,
       time_boot_ms, m_target_system, m_target_component,
-      MAV_FRAME_LOCAL_NED, MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW,
-      0, 0, 0, vx, vy, vz, 0, 0, 0, (float)heading_rad, 0.0f);
+      MAV_FRAME_LOCAL_NED, type_mask,
+      0, 0, 0, vx, vy, vz, 0, 0, 0, (float)heading_rad, yaw_rate);
 
   unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
   Notify("MAVLINK_TRANSMIT", m_buf_tx, len);

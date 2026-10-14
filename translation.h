@@ -25,6 +25,8 @@
 // Velocità + yaw esplicito (a differenza di _VELOCITY sopra, qui lo yaw NON è ignorato)
 // usata per il controllo autonomo heading/speed via GUIDED mode.
 #define MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW 0b0000100111000111
+// velocita' + sola velocita' di virata (prua ignorata)
+#define MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW_RATE 0b0000010111000111
 
 void TranslateToMoos(mavlink_message_t *msg);
 void TranslateToMavlink(CMOOSMsg & moos_msg);

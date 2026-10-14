@@ -106,6 +106,8 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
 
             float yaw = mavlink_msg_attitude_get_yaw(msg);
             Notify("NAV_YAW", yaw, unix_time_s);
+            m_nav_yaw = yaw;
+            m_nav_yaw_time = MOOSTime();
         }
         break;
 
