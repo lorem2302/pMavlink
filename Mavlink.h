@@ -87,6 +87,16 @@ private: // State variables
     // continua a rimandare l'ultimo valore all'infinito ma passa in MANUAL.
     // 0 = controllo disattivato.
     double m_cmd_timeout{1.0};
+
+    // Corrente simulata (uSimDrift): velocita' della corrente (est, nord,
+    // m/s) sommata al setpoint di velocita' in GUIDED, la prua non cambia.
+    // Variabili vuote = nessuna deriva. Valore piu' vecchio di
+    // m_drift_timeout s = deriva nulla (uSimDrift fermo).
+    std::string m_drift_x_var{""};
+    std::string m_drift_y_var{""};
+    double m_drift_timeout{1.0};
+    double m_drift_x{0.0}, m_drift_y{0.0};
+    double m_drift_x_time{0.0}, m_drift_y_time{0.0};
     double m_last_heading_time{0.0};
     double m_last_speed_time{0.0};
 

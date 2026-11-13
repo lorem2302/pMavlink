@@ -101,6 +101,12 @@ bool Mavlink::OnNewMail(MOOSMSG_LIST &NewMail)
 					}
 			  }
 			}
+		} else if ((m_drift_x_var != "") && (key == m_drift_x_var)) {
+			m_drift_x = msg.GetDouble();
+			m_drift_x_time = MOOSTime();
+		} else if ((m_drift_y_var != "") && (key == m_drift_y_var)) {
+			m_drift_y = msg.GetDouble();
+			m_drift_y_time = MOOSTime();
 		} else {
       std::cerr << "GOT NET MAIL\n";
       std::cerr << key;
@@ -242,6 +248,16 @@ bool Mavlink::OnStartUp()
         if(dval >= 0)
           m_cmd_timeout = dval;
       }
+      else if(param == "DRIFT_X_VAR") {
+        m_drift_x_var = value;
+      }
+      else if(param == "DRIFT_Y_VAR") {
+        m_drift_y_var = value;
+      }
+      else if(param == "DRIFT_TIMEOUT") {
+        if(dval > 0)
+          m_drift_timeout = dval;
+      }
       else if(param == "DEPTH_VAR") {
         m_depth_var = value;
       }
@@ -353,6 +369,10 @@ void Mavlink::RegisterVariables() {
   Register("BUTTONS", 0.0);
 
   Register("PARAM_REQUEST_LIST",0.0);
+  if(m_drift_x_var != "")
+    Register(m_drift_x_var,0.0);
+  if(m_drift_y_var != "")
+    Register(m_drift_y_var,0.0);
 }
 
 //---------------------------------------------------------
@@ -366,6 +386,19 @@ void Mavlink::SendGuidedVelocitySetpoint()
   double heading_rad = m_desired_heading * M_PI / 180.0; //desired heading in rad
   float vx = (float)(m_desired_speed * cos(heading_rad));
   float vy = (float)(m_desired_speed * sin(heading_rad));
+
+  // Corrente simulata: NED, vx nord e vy est. Solo la velocita': la prua
+  // (yaw_rate piu' sotto) resta quella comandata.
+  double now_drift = MOOSTime();
+  double dn = 0, de = 0;
+  if((m_drift_y_var != "") && ((now_drift - m_drift_y_time) < m_drift_timeout))
+    dn = m_drift_y;
+  if((m_drift_x_var != "") && ((now_drift - m_drift_x_time) < m_drift_timeout))
+    de = m_drift_x;
+  vx += (float)dn;
+  vy += (float)de;
+  Notify("PMAVLINK_DRIFT_N", dn);
+  Notify("PMAVLINK_DRIFT_E", de);
 
   // Profondita': vz proporzionale all'errore, limitato. Senza NAV_DEPTH
   // recente (2 s) vz = 0: ArduSub tiene la quota attuale.
