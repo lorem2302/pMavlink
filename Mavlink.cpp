@@ -107,6 +107,9 @@ bool Mavlink::OnNewMail(MOOSMSG_LIST &NewMail)
 		} else if ((m_drift_y_var != "") && (key == m_drift_y_var)) {
 			m_drift_y = msg.GetDouble();
 			m_drift_y_time = MOOSTime();
+		} else if ((m_yaw_var != "") && (key == m_yaw_var)) {
+			m_desired_yaw = msg.GetDouble();
+			m_desired_yaw_time = MOOSTime();
 		} else {
       std::cerr << "GOT NET MAIL\n";
       std::cerr << key;
@@ -254,6 +257,13 @@ bool Mavlink::OnStartUp()
       else if(param == "DRIFT_Y_VAR") {
         m_drift_y_var = value;
       }
+      else if(param == "YAW_VAR") {
+        m_yaw_var = value;
+      }
+      else if(param == "YAW_TIMEOUT") {
+        if(dval > 0)
+          m_yaw_timeout = dval;
+      }
       else if(param == "DRIFT_TIMEOUT") {
         if(dval > 0)
           m_drift_timeout = dval;
@@ -373,6 +383,8 @@ void Mavlink::RegisterVariables() {
     Register(m_drift_x_var,0.0);
   if(m_drift_y_var != "")
     Register(m_drift_y_var,0.0);
+  if(m_yaw_var != "")
+    Register(m_yaw_var,0.0);
 }
 
 //---------------------------------------------------------
@@ -413,12 +425,21 @@ void Mavlink::SendGuidedVelocitySetpoint()
   m_last_vz = vz;
   Notify("PMAVLINK_VZ", (double)vz);
 
+  // Prua separata dalla direzione del moto (sway, punto 5): se YAW_VAR e'
+  // aggiornata da meno di YAW_TIMEOUT s il ROV punta li' e si muove lungo
+  // DESIRED_HEADING; altrimenti prua = direzione del moto, come prima.
+  double yaw_deg = m_desired_heading;
+  if((m_yaw_var != "") && ((MOOSTime() - m_desired_yaw_time) < m_yaw_timeout))
+    yaw_deg = m_desired_yaw;
+  double yaw_rad = yaw_deg * M_PI / 180.0;
+  Notify("PMAVLINK_YAW_CMD", yaw_deg);
+
   // Prua: velocita' di virata calcolata qui (YAW_GAIN > 0, ATTITUDE recente)
   // oppure prua da raggiungere, come prima.
   uint16_t type_mask = MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW;
   float yaw_rate = 0.0f;
   if((m_yaw_gain > 0) && ((MOOSTime() - m_nav_yaw_time) < 1.0)) {
-    double err = fmod(m_desired_heading - m_nav_yaw * 180.0 / M_PI, 360.0);
+    double err = fmod(yaw_deg - m_nav_yaw * 180.0 / M_PI, 360.0);
     if(err >  180) err -= 360; //angolo errore in [-180,+180]
     if(err < -180) err += 360;
     double r = m_yaw_gain * err;
@@ -437,7 +458,7 @@ void Mavlink::SendGuidedVelocitySetpoint()
       m_system_id, m_component_id, &mav_msg,
       time_boot_ms, m_target_system, m_target_component,
       MAV_FRAME_LOCAL_NED, type_mask,
-      0, 0, 0, vx, vy, vz, 0, 0, 0, (float)heading_rad, yaw_rate);
+      0, 0, 0, vx, vy, vz, 0, 0, 0, (float)yaw_rad, yaw_rate);
 
   unsigned len = mavlink_msg_to_send_buffer(m_buf_tx, &mav_msg);
   Notify("MAVLINK_TRANSMIT", m_buf_tx, len);

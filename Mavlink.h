@@ -100,6 +100,13 @@ private: // State variables
     double m_last_heading_time{0.0};
     double m_last_speed_time{0.0};
 
+    // Prua separata (sway, punto 5): YAW_VAR vuota = prua sempre uguale alla
+    // direzione del moto. Valore piu' vecchio di m_yaw_timeout s = ignorato.
+    std::string m_yaw_var{""};
+    double m_yaw_timeout{1.0};
+    double m_desired_yaw{0.0};
+    double m_desired_yaw_time{0.0};
+
     // Profondita' (passo 8). In GUIDED ArduSub accetta solo velocita' su
     // tutti e tre gli assi (non velocita' in orizzontale + posizione in z):
     // la profondita' desiderata diventa vz = k·(desiderata − NAV_DEPTH),
