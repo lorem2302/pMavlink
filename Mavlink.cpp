@@ -156,7 +156,7 @@ bool Mavlink::Iterate()
 
     // Freschezza del comando: chi produce il setpoint (helm o pSharedAutonomy)
     // lo ripubblica a ogni ciclo. Se smette, non rimandiamo all'infinito
-    // l'ultimo valore: se eravamo in GUIDED passiamo in MANUAL, con lo stesso
+    // l'ultimo valore: se eravamo in GUIDED passiamo in FALLBACK_MODE, con lo stesso
     // meccanismo del bottone AUTONOMY OFF (si riparte solo con AUTONOMY ON).
     double now = MOOSTime();
     bool cmd_fresh = (m_cmd_timeout <= 0) ||
@@ -193,7 +193,11 @@ bool Mavlink::Iterate()
         SendPilotInputKeepalive();
     }
     else if (m_guided_engaged) { //condizioni per autonomia non verificate ma ArduSub è in modlità GUIDED
-        SendModeSwitch(19);   // MANUAL - passaggio di consegna esplicito
+        // passaggio di consegna esplicito all'operatore: MANUAL o, con
+        // FALLBACK_MODE = 2, DEPTH HOLD (17/11/2026: in MANUAL il ROV, a
+        // galleggiamento positivo, risaliva mentre l'operatore prendeva il
+        // comando; ora la risalita e' una sua scelta)
+        SendModeSwitch(m_fallback_mode);
         m_guided_engaged = false;
     }
 
@@ -259,6 +263,12 @@ bool Mavlink::OnStartUp()
       }
       else if(param == "YAW_VAR") {
         m_yaw_var = value;
+      }
+      else if(param == "FALLBACK_MODE") {   // 19 MANUAL, 2 ALT_HOLD (DEPTH HOLD), 0 STABILIZE
+        if((value == "19") || (value == "2") || (value == "0"))
+          m_fallback_mode = (uint32_t)dval;
+        else
+          MOOSTrace("pMavlink: FALLBACK_MODE ammessi 19 (MANUAL), 2 (ALT_HOLD), 0 (STABILIZE); resta %u\n", m_fallback_mode);
       }
       else if(param == "YAW_TIMEOUT") {
         if(dval > 0)

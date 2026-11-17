@@ -87,6 +87,10 @@ private: // State variables
     // continua a rimandare l'ultimo valore all'infinito ma passa in MANUAL.
     // 0 = controllo disattivato.
     double m_cmd_timeout{1.0};
+    // Modo di ArduSub al passaggio di consegna (fallback o AUTONOMY OFF):
+    // 19 = MANUAL (quota non tenuta: con galleggiamento positivo il ROV
+    // risale), 2 = ALT_HOLD / DEPTH HOLD (stick come in MANUAL, quota tenuta)
+    uint32_t m_fallback_mode{19};
 
     // Corrente simulata (uSimDrift): velocita' della corrente (est, nord,
     // m/s) sommata al setpoint di velocita' in GUIDED, la prua non cambia.
