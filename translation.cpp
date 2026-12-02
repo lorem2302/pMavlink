@@ -46,8 +46,8 @@ void Mavlink::TranslateToMoos(mavlink_message_t* msg)
         // armed_state = hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED;
         // fprintf(stdout, "    Armed? %s.\n", armed_state ? "Yes" : "No");
 
-        // Stato REALE dell'autopilota (non la nostra intenzione) - utile
-        // per verificare se un cambio modalità richiesto è stato accettato.
+        // stato vero dell'autopilota (non quello che ho chiesto): serve per
+        // controllare se un cambio di modalità è stato accettato
         Notify("ARDUSUB_CUSTOM_MODE", (double)hb.custom_mode);
         Notify("ARDUSUB_ARMED", (bool)(hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED));
         break;
@@ -395,8 +395,8 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
         Notify("MAVLINK_TRANSMIT", m_buf_tx, len);
     }
 
-    // Comando da inviare in GUIDED: variabili configurabili (HEADING_VAR,
-    // SPEED_VAR), di default DESIRED_* dell'helm.
+    // comando da mandare in GUIDED: variabili configurabili (HEADING_VAR,
+    // SPEED_VAR), di default DESIRED_* dell'helm
     if (key == m_heading_var) {
         m_desired_heading = msg.GetDouble();
         m_desired_heading_set = true;
@@ -526,18 +526,17 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
         if (key == "MANUAL_CONTROL") {
             m_mc_x = static_cast<int16_t>(data.value("ROLL", 0.0) * 1000);
             m_mc_y = static_cast<int16_t>(data.value("PITCH", 0.0) * 1000);
-            // ArduSub (Sub-specifico, non lo standard generico MAVLink) tratta z come
-            // 0..1000 con 500=neutro (vedi ArduSub/joystick.cpp: "zTot = zTrim + 500; //
-            // 500 is neutral for throttle"). THROTTLE da uJoystick (THROTTLE_MODE_CENTER_ZERO
-            // = false) è 0..1 con 0.5=centro, quindi la mappatura diretta *1000 è corretta.
+            // ArduSub (a differenza dello standard MAVLink) usa z da 0 a 1000 con 500
+            // come neutro (ArduSub/joystick.cpp: "zTot = zTrim + 500; // 500 is neutral
+            // for throttle"). Il THROTTLE di uJoystick (THROTTLE_MODE_CENTER_ZERO =
+            // false) va da 0 a 1 con 0.5 al centro, quindi basta moltiplicare per 1000
             m_mc_z = static_cast<int16_t>(data.value("THROTTLE", 0.5) * 1000);
             m_mc_r = static_cast<int16_t>(data.value("YAW", 0.0) * 1000);
 
-            // Durante l'autonomia (GUIDED) non inoltrare gli assi: lo yaw
-            // del joystick avrebbe la precedenza su quello comandato
-            // dall'helm (vedi ArduSub ModeGuided::guided_vel_control_run(),
-            // che usa il pilot yaw se non è zero). I bottoni (arm/disarm
-            // via joystick) restano invece sempre inoltrati, vedi sotto.
+            // in autonomia (GUIDED) non inoltro gli assi: lo yaw del joystick avrebbe
+            // la precedenza su quello comandato (ArduSub ModeGuided::guided_vel_control_run()
+            // usa lo yaw del pilota se non è zero). I bottoni (arm/disarm) invece
+            // passano sempre, vedi sotto
             if (m_guided_engaged)
                 send_now = false;
         } else {
@@ -546,15 +545,12 @@ void Mavlink::TranslateToMavlink(CMOOSMsg &msg)
         }
 
         if (send_now) {
-            // Durante l'autonomia, se il pacchetto parte solo per un
-            // cambio di BUTTONS, manda assi neutri invece dei valori
-            // (potenzialmente stantii) del joystick. ATTENZIONE:
-            // ArduSub NON implementa la convenzione MAVLink "INT16_MAX
-            // = asse non valido" (transform_manual_control_to_rc_override
-            // non la controlla affatto) - usare INT16_MAX qui manda una
-            // deflessione MASSIMA (r*scale+center va in saturazione a
-            // 1900), non un "ignora". Il vero neutro per ArduSub è
-            // x=y=r=0, z=500 (convenzione specifica, vedi sopra).
+            // in autonomia, se il pacchetto parte solo per un cambio di BUTTONS, mando
+            // assi neutri invece dei valori del joystick, che potrebbero essere vecchi.
+            // Attenzione: ArduSub non usa la convenzione MAVLink "INT16_MAX = asse non
+            // valido" (transform_manual_control_to_rc_override non la controlla), e con
+            // INT16_MAX si ottiene la deflessione massima (1900), non "ignora". Il
+            // neutro per ArduSub è x=y=r=0, z=500 (vedi sopra)
             int16_t x = m_guided_engaged ? 0 : m_mc_x;
             int16_t y = m_guided_engaged ? 0 : m_mc_y;
             int16_t z = m_guided_engaged ? 500 : m_mc_z;
@@ -619,7 +615,7 @@ double Mavlink::getCorrectedUnixTimestamp(uint32_t boot_time_ms) {
     return ((double)boot_time_ms + m_boot_pxunix_offset_ms)/1000.0 + m_moosunix_pxunix_offset_average_s - one_way_ping_ms/1000.0;
 }
 
-// Funzione di lookup: da param_value (float, ricevuto via MAVLink) al nome funzione
+// da param_value (float, arrivato via MAVLink) al nome della funzione
 std::string Mavlink::functionNameFromParamValue(float param_value) {
     int function_id = static_cast<int>(std::round(param_value));
 

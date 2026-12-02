@@ -144,20 +144,20 @@ bool Mavlink::Iterate()
     //if (send_rc)
     //    TranslateToMavlink(rc_msg);
 
-    // DIAGNOSTICA TEMPORANEA: verifica se Iterate() gira puntuale su AppTick
+    // diagnostica: controlla che Iterate() giri davvero ogni AppTick
     Notify("PMAVLINK_ITERATE_TIME", MOOSTime());
 
-    // Autonomia: GUIDED mode + setpoint di velocità, ri-inviato
-    // ad ogni Iterate() per restare sotto il timeout di 3s di ArduSub.
+    // autonomia: GUIDED con setpoint di velocità, rimandato a ogni Iterate()
+    // per stare sotto il timeout di 3 s di ArduSub
     bool depth_cmd = (m_depth_var != "");
     bool autonomy_wanted = m_deploy && m_autonomy_active &&
                            m_desired_heading_set && m_desired_speed_set &&
                            (!depth_cmd || m_desired_depth_set); //se sono stati premuti deploy, autonomy active e sono presenti rif per spd/hdg/dpt
 
-    // Freschezza del comando: chi produce il setpoint (helm o pSharedAutonomy)
-    // lo ripubblica a ogni ciclo. Se smette, non rimandiamo all'infinito
-    // l'ultimo valore: se eravamo in GUIDED passiamo in FALLBACK_MODE, con lo stesso
-    // meccanismo del bottone AUTONOMY OFF (si riparte solo con AUTONOMY ON).
+    // il setpoint (dall'helm o da pSharedAutonomy) viene ripubblicato a ogni
+    // ciclo. Se smette non continuo a mandare l'ultimo valore: se ero in
+    // GUIDED passo in FALLBACK_MODE, come con il bottone AUTONOMY OFF (si
+    // riparte solo con AUTONOMY ON)
     double now = MOOSTime();
     bool cmd_fresh = (m_cmd_timeout <= 0) ||
         (((now - m_last_heading_time) < m_cmd_timeout) &&
@@ -184,19 +184,17 @@ bool Mavlink::Iterate()
         }
         SendGuidedVelocitySetpoint(); //setpoint con spd/hdg/dpt e yaw_rate
 
-        // ArduSub disarma se non riceve un MANUAL_CONTROL (o RC override)
-        // entro FS_PILOT_TIMEOUT (default 3s), qualunque sia la modalità
-        // di volo - non solo in MANUAL. Dato che qui sospendiamo
-        // deliberatamente l'inoltro degli assi del joystick (sotto, in
-        // translation.cpp), mandiamo un "battito" con assi non validi
-        // solo per tenere vivo quel timer, senza influenzare il controllo.
+        // ArduSub disarma se non riceve MANUAL_CONTROL (o RC override) entro
+        // FS_PILOT_TIMEOUT (3 s di default), in qualsiasi modalità, non solo in
+        // MANUAL. Qui l'inoltro degli assi del joystick è sospeso apposta (vedi
+        // translation.cpp), quindi mando un battito con assi neutri solo per
+        // tenere vivo quel timer
         SendPilotInputKeepalive();
     }
-    else if (m_guided_engaged) { //condizioni per autonomia non verificate ma ArduSub è in modlità GUIDED
-        // passaggio di consegna esplicito all'operatore: MANUAL o, con
-        // FALLBACK_MODE = 2, DEPTH HOLD (17/11/2026: in MANUAL il ROV, a
-        // galleggiamento positivo, risaliva mentre l'operatore prendeva il
-        // comando; ora la risalita e' una sua scelta)
+    else if (m_guided_engaged) { // condizioni per l'autonomia non verificate ma ArduSub è in GUIDED
+        // ridò il comando all'operatore: MANUAL oppure, con FALLBACK_MODE = 2,
+        // DEPTH HOLD. In MANUAL il ROV, che galleggia, risaliva mentre
+        // l'operatore prendeva il comando; così la risalita la decide lui
         SendModeSwitch(m_fallback_mode);
         m_guided_engaged = false;
     }
@@ -211,13 +209,13 @@ bool Mavlink::Iterate()
 bool Mavlink::OnStartUp()
 {
     SetAppFreq(20);
-    // REGULAR_ITERATE_AND_COMMS_DRIVEN_MAIL va in starvation quando la mail
-    // arriva più veloce dell'AppTick (qui: MANUAL_CONTROL a 20Hz da uJoystick):
-    // MOOSApp::SleepAsRequired() aggiorna m_dfLastRunTime ad ogni passaggio
-    // del loop anche se Iterate() non viene chiamato, quindi con mail
-    // continua Iterate() non viene MAI più eseguito (verificato con strace:
-    // gap di 1-20s, in alcuni casi blocco permanente). REGULAR_ITERATE_AND_MAIL
-    // forza sempre lo sleep prima di ogni ciclo, garantendo Iterate() puntuale.
+    // REGULAR_ITERATE_AND_COMMS_DRIVEN_MAIL va in starvation se la mail arriva
+    // più veloce dell'AppTick (qui MANUAL_CONTROL a 20 Hz da uJoystick):
+    // SleepAsRequired() aggiorna m_dfLastRunTime a ogni giro del loop anche se
+    // Iterate() non viene chiamato, e con mail continua Iterate() non parte
+    // più (visto con strace: buchi da 1 a 20 s, a volte blocco totale).
+    // REGULAR_ITERATE_AND_MAIL dorme sempre prima di ogni ciclo, così Iterate()
+    // gira regolare.
     SetIterateMode(REGULAR_ITERATE_AND_MAIL);
 
 
@@ -399,18 +397,17 @@ void Mavlink::RegisterVariables() {
 
 //---------------------------------------------------------
 // Procedure: SendGuidedVelocitySetpoint()
-//   Purpose: Traduce DESIRED_HEADING/DESIRED_SPEED in un setpoint di
-//            velocità+yaw MAVLink (SET_POSITION_TARGET_LOCAL_NED),
-//            valido solo in GUIDED mode su ArduSub.
+//   traduce rotta e velocità desiderate in un setpoint MAVLink di velocità
+//   e yaw (SET_POSITION_TARGET_LOCAL_NED), valido solo in GUIDED
 
 void Mavlink::SendGuidedVelocitySetpoint()
 {
-  double heading_rad = m_desired_heading * M_PI / 180.0; //desired heading in rad
+  double heading_rad = m_desired_heading * M_PI / 180.0; // rotta desiderata in rad
   float vx = (float)(m_desired_speed * cos(heading_rad));
   float vy = (float)(m_desired_speed * sin(heading_rad));
 
-  // Corrente simulata: NED, vx nord e vy est. Solo la velocita': la prua
-  // (yaw_rate piu' sotto) resta quella comandata.
+  // corrente simulata, in NED: vx nord, vy est. Cambia solo la velocità, la
+  // prua (yaw_rate sotto) resta quella comandata
   double now_drift = MOOSTime();
   double dn = 0, de = 0;
   if((m_drift_y_var != "") && ((now_drift - m_drift_y_time) < m_drift_timeout))
@@ -422,8 +419,8 @@ void Mavlink::SendGuidedVelocitySetpoint()
   Notify("PMAVLINK_DRIFT_N", dn);
   Notify("PMAVLINK_DRIFT_E", de);
 
-  // Profondita': vz proporzionale all'errore, limitato. Senza NAV_DEPTH
-  // recente (2 s) vz = 0: ArduSub tiene la quota attuale.
+  // profondità: vz proporzionale all'errore e limitata. Senza NAV_DEPTH
+  // recente (2 s) vz = 0 e ArduSub tiene la quota attuale
   float vz = 0.0f;
   if((m_depth_var != "") && m_desired_depth_set &&
      ((MOOSTime() - m_nav_depth_time) < 2.0)) {
@@ -435,22 +432,22 @@ void Mavlink::SendGuidedVelocitySetpoint()
   m_last_vz = vz;
   Notify("PMAVLINK_VZ", (double)vz);
 
-  // Prua separata dalla direzione del moto (sway, punto 5): se YAW_VAR e'
-  // aggiornata da meno di YAW_TIMEOUT s il ROV punta li' e si muove lungo
-  // DESIRED_HEADING; altrimenti prua = direzione del moto, come prima.
+  // prua separata dalla direzione del moto (sway): se YAW_VAR è più recente
+  // di YAW_TIMEOUT s il ROV punta lì e si muove lungo DESIRED_HEADING,
+  // altrimenti la prua è la direzione del moto
   double yaw_deg = m_desired_heading;
   if((m_yaw_var != "") && ((MOOSTime() - m_desired_yaw_time) < m_yaw_timeout))
     yaw_deg = m_desired_yaw;
   double yaw_rad = yaw_deg * M_PI / 180.0;
   Notify("PMAVLINK_YAW_CMD", yaw_deg);
 
-  // Prua: velocita' di virata calcolata qui (YAW_GAIN > 0, ATTITUDE recente)
-  // oppure prua da raggiungere, come prima.
+  // prua: velocità di virata calcolata qui (YAW_GAIN > 0 e ATTITUDE recente),
+  // altrimenti l'angolo da raggiungere
   uint16_t type_mask = MAVLINK_MSG_SET_POSITION_TARGET_LOCAL_NED_VELOCITY_YAW;
   float yaw_rate = 0.0f;
   if((m_yaw_gain > 0) && ((MOOSTime() - m_nav_yaw_time) < 1.0)) {
     double err = fmod(yaw_deg - m_nav_yaw * 180.0 / M_PI, 360.0);
-    if(err >  180) err -= 360; //angolo errore in [-180,+180]
+    if(err >  180) err -= 360; // errore in [-180, +180]
     if(err < -180) err += 360;
     double r = m_yaw_gain * err;
     if(r >  m_yaw_rate_max) r =  m_yaw_rate_max; //saturazione
@@ -476,8 +473,8 @@ void Mavlink::SendGuidedVelocitySetpoint()
 
 //---------------------------------------------------------
 // Procedure: SendModeSwitch()
-//   Purpose: Invia un comando SET_MODE per cambiare la custom_mode
-//            di ArduSub (es. 4=GUIDED, 19=MANUAL).
+//   manda un SET_MODE per cambiare la custom_mode di ArduSub
+//   (es. 4 = GUIDED, 19 = MANUAL)
 
 void Mavlink::SendModeSwitch(uint32_t custom_mode)
 {
@@ -490,19 +487,15 @@ void Mavlink::SendModeSwitch(uint32_t custom_mode)
 
 //---------------------------------------------------------
 // Procedure: SendPilotInputKeepalive()
-//   Purpose: Manda un MANUAL_CONTROL con assi neutri - serve solo a far
-//            vedere ad ArduSub un "battito" di pilot input (aggiorna
-//            last_pilot_input_ms lato firmware) senza influenzare il
-//            controllo, per non far scattare il failsafe FS_PILOT_INPUT
-//            (disarma dopo FS_PILOT_TIMEOUT senza input, di default 3s,
-//            indipendentemente dalla modalità di volo) mentre siamo in
-//            GUIDED e sospendiamo apposta l'inoltro degli assi reali.
-//            ATTENZIONE: ArduSub NON implementa la convenzione MAVLink
-//            "INT16_MAX = asse non valido" (transform_manual_control_to
-//            _rc_override non la controlla) - mandarla manda una
-//            deflessione MASSIMA (satura a 1900), non un "ignora". Il
-//            vero neutro per ArduSub è x=y=r=0, z=500 (convenzione
-//            specifica del Sub per il throttle, vedi translation.cpp).
+//   manda un MANUAL_CONTROL con assi neutri: serve solo come battito per
+//   ArduSub (aggiorna last_pilot_input_ms) senza toccare il controllo, così
+//   non scatta il failsafe FS_PILOT_INPUT (disarmo dopo FS_PILOT_TIMEOUT,
+//   3 s di default, in qualsiasi modalità) mentre in GUIDED l'inoltro degli
+//   assi è sospeso.
+//   Attenzione: ArduSub non usa la convenzione MAVLink "INT16_MAX = asse non
+//   valido" (transform_manual_control_to_rc_override non la controlla), e
+//   mandarla vuol dire deflessione massima (1900), non "ignora". Il neutro
+//   per ArduSub è x=y=r=0, z=500 (vedi translation.cpp).
 
 void Mavlink::SendPilotInputKeepalive()
 {
